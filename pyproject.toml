@@ -1,0 +1,8 @@
+[project]
+name = "ecommerce-review-intelligence"
+version = "3.0.0"
+description = "E-commerce Customer Review Intelligence & Analytics Chatbot"
+requires-python = ">=3.10"
+
+[tool.vercel]
+entrypoint = "backend.main:app"
