@@ -1,0 +1,82 @@
+{
+  "active_dataset": "vehicles.csv",
+  "is_default": false,
+  "original_columns": [
+    "id",
+    "url",
+    "region",
+    "region_url",
+    "price",
+    "year",
+    "manufacturer",
+    "model",
+    "condition",
+    "cylinders",
+    "fuel",
+    "odometer",
+    "title_status",
+    "transmission",
+    "VIN",
+    "drive",
+    "size",
+    "type",
+    "paint_color",
+    "image_url",
+    "description",
+    "county",
+    "state",
+    "lat",
+    "long",
+    "posting_date",
+    "seller_type",
+    "title",
+    "updated_date",
+    "address_street",
+    "address_city",
+    "address_state",
+    "address_postal_code",
+    "address_country",
+    "image_count",
+    "image_urls",
+    "delivery_available",
+    "odometer_broken",
+    "odometer_rolled_over",
+    "monthly_payment",
+    "other_attributes"
+  ],
+  "detected_columns": {
+    "review_text": "description",
+    "rating": "condition",
+    "product_id": "manufacturer",
+    "review_id": "id"
+  },
+  "total_rows": 1000,
+  "unique_products_count": 39,
+  "numeric_summary": {
+    "price": {
+      "min": 0.0,
+      "max": 500000.0,
+      "avg": 17326.8
+    },
+    "year": {
+      "min": 1920.0,
+      "max": 2027.0,
+      "avg": 2012.18
+    },
+    "odometer": {
+      "min": 1.0,
+      "max": 1520067.0,
+      "avg": 103665.09
+    },
+    "image_count": {
+      "min": 0.0,
+      "max": 24.0,
+      "avg": 16.66
+    },
+    "delivery_available": {
+      "min": 0.0,
+      "max": 1.0,
+      "avg": 0.05
+    }
+  }
+}

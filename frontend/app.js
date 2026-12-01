@@ -91,6 +91,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initEventListeners();
   loadExecutiveKPIs();
   loadAnalyticsCharts();
+  loadDatasetStatus();
+  initDatasetUploadHandlers();
 });
 
 function initEventListeners() {
@@ -246,38 +248,39 @@ async function loadExecutiveKPIs() {
 
     // 1. Total Reviews
     const elReviews = document.getElementById("kpi-total-reviews");
-    if (elReviews) elReviews.textContent = data.total_reviews || 50;
+    if (elReviews) elReviews.textContent = data.total_reviews ?? 0;
 
     // 2. Catalog CSAT Rating
     const elRating = document.getElementById("kpi-avg-rating");
-    if (elRating) elRating.textContent = (data.overall_avg_rating || 4.32).toFixed(2);
+    if (elRating) elRating.textContent = (data.overall_avg_rating ?? 0).toFixed(2);
 
     // 3. Critical Complaint Rate
     const elComplaints = document.getElementById("kpi-complaint-rate");
     if (elComplaints && data.sentiment_overview) {
-      elComplaints.textContent = `${data.sentiment_overview.negative_pct || 10.0}%`;
+      elComplaints.textContent = `${data.sentiment_overview.negative_pct ?? 0}%`;
     }
 
     // 4. Worst Product Watchlist
     const elWorst = document.getElementById("kpi-worst-product");
     if (elWorst && data.most_complained_product) {
-      elWorst.textContent = data.most_complained_product.product_id || "P102";
+      elWorst.textContent = data.most_complained_product.product_id || "N/A";
     }
 
     // Main Chart Headline Score
     const elChartScore = document.getElementById("chart-main-score");
     if (elChartScore) {
-      elChartScore.textContent = `${(data.overall_avg_rating || 4.32).toFixed(2)} CSAT`;
+      elChartScore.textContent = `${(data.overall_avg_rating ?? 0).toFixed(2)} CSAT`;
     }
 
     // 3 Segmented Counters below line chart
     if (data.sentiment_overview) {
+      state.sentimentOverview = data.sentiment_overview;
       const elPos = document.getElementById("seg-positive-count");
       const elNeu = document.getElementById("seg-neutral-count");
       const elNeg = document.getElementById("seg-negative-count");
-      if (elPos) elPos.textContent = data.sentiment_overview.positive_count || 43;
-      if (elNeu) elNeu.textContent = data.sentiment_overview.neutral_count || 2;
-      if (elNeg) elNeg.textContent = data.sentiment_overview.negative_count || 5;
+      if (elPos) elPos.textContent = data.sentiment_overview.positive_count ?? 0;
+      if (elNeu) elNeu.textContent = data.sentiment_overview.neutral_count ?? 0;
+      if (elNeg) elNeg.textContent = data.sentiment_overview.negative_count ?? 0;
     }
   } catch (err) {
     console.warn("Error loading executive KPIs:", err);
@@ -319,7 +322,10 @@ function renderSentimentTrendChart(products) {
   if (!canvas) return;
 
   const ctx = canvas.getContext("2d");
-  const sorted = [...products].sort((a, b) => a.product_id.localeCompare(b.product_id));
+  const baseList = products.length > 15
+    ? [...products].sort((a, b) => b.total_reviews - a.total_reviews).slice(0, 15)
+    : products;
+  const sorted = [...baseList].sort((a, b) => a.product_id.localeCompare(b.product_id));
   const labels = sorted.map((p) => p.product_id);
   const dataScores = sorted.map((p) => p.avg_rating);
 
@@ -402,7 +408,10 @@ function renderProductBarChart(products) {
   const canvas = document.getElementById("productBarChart");
   if (!canvas) return;
 
-  const sorted = [...products].sort((a, b) => a.product_id.localeCompare(b.product_id));
+  const baseList = products.length > 15
+    ? [...products].sort((a, b) => b.total_reviews - a.total_reviews).slice(0, 15)
+    : products;
+  const sorted = [...baseList].sort((a, b) => a.product_id.localeCompare(b.product_id));
   const labels = sorted.map((p) => p.product_id);
   const data = sorted.map((p) => p.avg_rating);
 
@@ -478,8 +487,29 @@ function renderComplaintsGaugeChart(topics) {
   const canvas = document.getElementById("complaintsGaugeChart");
   if (!canvas) return;
 
-  const labels = Object.keys(topics);
-  const counts = Object.values(topics).map((t) => t.count);
+  let labels = Object.keys(topics);
+  let counts = Object.values(topics).map((t) => t.count);
+  let colors = [
+    "#ef4444",
+    "#f97316",
+    "#f59e0b",
+    "#3b82f6",
+    "#8b5cf6",
+    "#06b6d4",
+  ];
+  let unitLabel = "issues";
+
+  const totalTopicMatches = counts.reduce((acc, v) => acc + v, 0);
+  if (totalTopicMatches === 0 && state.sentimentOverview) {
+    labels = ["Positive (4-5★)", "Neutral (3★)", "Negative (1-2★)"];
+    counts = [
+      state.sentimentOverview.positive_count ?? 0,
+      state.sentimentOverview.neutral_count ?? 0,
+      state.sentimentOverview.negative_count ?? 0,
+    ];
+    colors = ["#10b981", "#f59e0b", "#ef4444"];
+    unitLabel = "records";
+  }
 
   if (state.charts.complaintsGauge) {
     state.charts.complaintsGauge.destroy();
@@ -492,14 +522,7 @@ function renderComplaintsGaugeChart(topics) {
       datasets: [
         {
           data: counts,
-          backgroundColor: [
-            "#ef4444", // Performance & Slowness
-            "#f97316", // Device Overheating
-            "#f59e0b", // Battery Drain
-            "#3b82f6", // Camera Limitations
-            "#8b5cf6", // Build & Scratches
-            "#06b6d4", // Display Glare
-          ],
+          backgroundColor: colors,
           borderWidth: 2,
           borderColor: "#ffffff",
         },
@@ -523,7 +546,7 @@ function renderComplaintsGaugeChart(topics) {
           backgroundColor: "#1e293b",
           cornerRadius: 8,
           callbacks: {
-            label: (item) => ` ${item.label}: ${item.raw} issues`,
+            label: (item) => ` ${item.label}: ${item.raw} ${unitLabel}`,
           },
         },
       },
@@ -538,11 +561,13 @@ function renderProductsTable(products) {
   if (!elements.productsTableBody) return;
   elements.productsTableBody.innerHTML = "";
 
-  // Sort descending by review count and rating
-  const sorted = [...products].sort((a, b) => b.avg_rating - a.avg_rating);
+  // Sort by volume and rating, capped to top 20 for clean rendering on large datasets
+  const sorted = [...products]
+    .sort((a, b) => b.total_reviews - a.total_reviews || b.avg_rating - a.avg_rating)
+    .slice(0, 20);
 
   sorted.forEach((p) => {
-    const meta = PRODUCT_INFO[p.product_id] || { name: "Consumer Electronics", icon: "fa-box" };
+    const meta = PRODUCT_INFO[p.product_id] || { name: "Dataset Category / Entity", icon: "fa-box" };
     const tr = document.createElement("tr");
 
     // Sentiment badge
@@ -918,7 +943,7 @@ async function handleReindex() {
     loadExecutiveKPIs();
     loadAnalyticsCharts();
   } catch (err) {
-    showDevNotice("Reindex Failed", String(err), "warning");
+    showDevNotice("Reindex Failed", String(err), "error");
   } finally {
     if (icon) icon.classList.remove("fa-spin");
   }
@@ -986,6 +1011,8 @@ function showDevNotice(title, message, type = "warning") {
   const iconClass =
     type === "success"
       ? "fa-circle-check"
+      : type === "error"
+      ? "fa-circle-exclamation"
       : type === "info"
       ? "fa-circle-info"
       : "fa-screwdriver-wrench";
@@ -993,6 +1020,8 @@ function showDevNotice(title, message, type = "warning") {
   const badgeText =
     type === "success"
       ? "COMPLETED"
+      : type === "error"
+      ? "UPLOAD ERROR"
       : type === "info"
       ? "SYSTEM INFO"
       : "UNDER DEVELOPMENT";
@@ -1060,3 +1089,414 @@ window.dismissDevBanner = function () {
     banner.style.display = "none";
   }
 };
+
+// ==========================================================================
+// DATASET STATUS & CUSTOM CSV UPLOAD CONTROLLER
+// ==========================================================================
+
+let selectedCsvFile = null;
+
+async function loadDatasetStatus() {
+  try {
+    const res = await fetch(`${API_BASE}/dataset/status`);
+    if (!res.ok) return;
+    const data = await res.json();
+
+    // 1. Update Workspace Badge
+    const elName = document.getElementById("active-dataset-name");
+    const elBadge = document.getElementById("active-dataset-badge");
+    if (elName) elName.textContent = data.active_dataset || "Default Catalog (P101-P110)";
+    if (elBadge) {
+      if (data.is_default) {
+        elBadge.classList.remove("custom");
+      } else {
+        elBadge.classList.add("custom");
+      }
+    }
+
+    // 2. Update Sidebar Promo Card
+    const promoDesc = document.querySelector(".sidebar-promo-card .promo-desc");
+    if (promoDesc) {
+      promoDesc.textContent = `FAISS vector index operational with ${data.total_reviews} reviews across ${data.total_products} products.`;
+    }
+
+    // 3. Dynamically Populate Product Filter Dropdown (cap to 50 items for responsiveness)
+    if (elements.filterProduct && data.products && data.products.length > 0) {
+      const currentSelected = elements.filterProduct.value;
+      elements.filterProduct.innerHTML = '<option value="">All Products / Categories (Auto-Detect)</option>';
+      data.products.slice(0, 50).forEach((pid) => {
+        const opt = document.createElement("option");
+        opt.value = pid;
+        const meta = PRODUCT_INFO[pid];
+        opt.textContent = meta ? `${pid} — ${meta.name}` : `${pid}`;
+        elements.filterProduct.appendChild(opt);
+      });
+      if (data.products.includes(currentSelected)) {
+        elements.filterProduct.value = currentSelected;
+      }
+    }
+
+    // 4. Dynamically Update Suggested Prompt Chips for Custom vs Default Datasets
+    const chipsBar = document.querySelector(".suggested-chips-bar");
+    if (chipsBar) {
+      const sampleProd = (data.products && data.products[0]) || "items";
+      const chips = data.is_default
+        ? [
+            { q: "Which product is the most complained about and why?", icon: "fa-triangle-exclamation", label: "Most Complained Product?" },
+            { q: "What is the overall sentiment breakdown of customer reviews?", icon: "fa-chart-pie", label: "Sentiment Breakdown" },
+            { q: "What are the biggest issues reported with P102?", icon: "fa-bug", label: "P102 Defects" },
+            { q: "Which phone has the best battery life?", icon: "fa-battery-full", label: "Best Battery" },
+            { q: "What do customers say about camera quality?", icon: "fa-camera", label: "Camera Comparison" },
+          ]
+        : [
+            { q: "Give me an overview and key statistics of this dataset.", icon: "fa-chart-pie", label: "Dataset Summary" },
+            { q: "Which items or categories have the lowest scores and why?", icon: "fa-triangle-exclamation", label: "Lowest Rated & Issues" },
+            { q: `What insights can you share about ${sampleProd}?`, icon: "fa-magnifying-glass", label: `Inspect ${sampleProd}` },
+            { q: "What are the top performing items or categories in this dataset?", icon: "fa-trophy", label: "Top Performers" },
+          ];
+
+      chipsBar.innerHTML = chips
+        .map(
+          (c) => `<button class="prompt-chip" data-query="${escapeHtml(c.q)}"><i class="fa-solid ${c.icon}"></i> ${escapeHtml(c.label)}</button>`
+        )
+        .join("");
+
+      chipsBar.querySelectorAll(".prompt-chip").forEach((chip) => {
+        chip.addEventListener("click", () => {
+          const query = chip.getAttribute("data-query");
+          if (query && elements.chatInput) {
+            elements.chatInput.value = query;
+            elements.chatForm.requestSubmit();
+          }
+        });
+      });
+    }
+  } catch (err) {
+    console.warn("Failed to load dataset status:", err);
+  }
+}
+
+function initDatasetUploadHandlers() {
+  const modal = document.getElementById("upload-dataset-modal");
+  const btnOpenModal = document.getElementById("btn-open-upload-modal");
+  const btnOpenModalNav = document.getElementById("btn-open-upload-modal-nav");
+  const btnCloseModal = document.getElementById("btn-close-upload-modal");
+  const btnCancelUpload = document.getElementById("btn-cancel-upload");
+  const btnRestoreDefault = document.getElementById("btn-restore-default");
+
+  const dropzone = document.getElementById("upload-dropzone");
+  const fileInput = document.getElementById("csv-file-input");
+  const selectedBox = document.getElementById("file-selected-box");
+  const selectedFilename = document.getElementById("selected-filename");
+  const selectedFilesize = document.getElementById("selected-filesize");
+  const btnRemoveFile = document.getElementById("btn-remove-selected-file");
+  const btnSubmitUpload = document.getElementById("btn-submit-upload");
+
+  const progressWrapper = document.getElementById("upload-progress-wrapper");
+  const progressFill = document.getElementById("upload-progress-fill");
+  const progressText = document.getElementById("upload-status-text");
+  const progressPercent = document.getElementById("upload-percent-text");
+
+  const mappingBox = document.getElementById("column-mapping-box");
+  const inspectRowCount = document.getElementById("inspect-row-count");
+  const mapReviewText = document.getElementById("map-review-text");
+  const mapRating = document.getElementById("map-rating");
+  const mapProductId = document.getElementById("map-product-id");
+  const mappingStatusNote = document.getElementById("mapping-status-note");
+
+  // Modal open/close
+  const openModal = () => {
+    resetUploadModalState();
+    if (modal) modal.style.display = "flex";
+  };
+  const closeModal = () => {
+    if (modal) modal.style.display = "none";
+    resetUploadModalState();
+  };
+
+  if (btnOpenModal) btnOpenModal.addEventListener("click", openModal);
+  if (btnOpenModalNav) btnOpenModalNav.addEventListener("click", openModal);
+  if (btnCloseModal) btnCloseModal.addEventListener("click", closeModal);
+  if (btnCancelUpload) btnCancelUpload.addEventListener("click", closeModal);
+
+  // Dropzone click
+  if (dropzone && fileInput) {
+    dropzone.addEventListener("click", () => fileInput.click());
+
+    // Drag & Drop
+    ["dragenter", "dragover"].forEach((evt) => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.classList.add("dragover");
+      });
+    });
+
+    ["dragleave", "drop"].forEach((evt) => {
+      dropzone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropzone.classList.remove("dragover");
+      });
+    });
+
+    dropzone.addEventListener("drop", (e) => {
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        handleFileSelection(e.dataTransfer.files[0]);
+      }
+    });
+
+    fileInput.addEventListener("change", (e) => {
+      if (e.target.files && e.target.files.length > 0) {
+        handleFileSelection(e.target.files[0]);
+      }
+    });
+  }
+
+  async function handleFileSelection(file) {
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      showDevNotice("Invalid File Type", "Please upload a valid .csv file.", "error");
+      return;
+    }
+    selectedCsvFile = file;
+    if (selectedFilename) selectedFilename.textContent = file.name;
+    if (selectedFilesize) selectedFilesize.textContent = `${(file.size / 1024).toFixed(1)} KB`;
+    if (selectedBox) selectedBox.style.display = "flex";
+    if (dropzone) dropzone.style.display = "none";
+    if (btnSubmitUpload) btnSubmitUpload.disabled = true;
+
+    // Inspect CSV columns from backend so user can verify/map non-standard headers
+    if (mappingBox) mappingBox.style.display = "block";
+    if (mappingStatusNote) mappingStatusNote.textContent = "Inspecting CSV columns...";
+    if (inspectRowCount) inspectRowCount.textContent = "";
+
+    try {
+      const inspectForm = new FormData();
+      inspectForm.append("file", file);
+      const res = await fetch(`${API_BASE}/dataset/inspect`, {
+        method: "POST",
+        body: inspectForm,
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Could not read CSV headers.");
+      }
+
+      const info = await res.json();
+      populateColumnMapper(info);
+      if (btnSubmitUpload) btnSubmitUpload.disabled = false;
+    } catch (err) {
+      if (mappingBox) mappingBox.style.display = "none";
+      if (btnSubmitUpload) btnSubmitUpload.disabled = false;
+      showDevNotice("CSV Inspection Notice", err.message, "error");
+    }
+  }
+
+  function populateColumnMapper(info) {
+    const cols = info.columns || [];
+    const detected = info.detected_columns || {};
+
+    if (inspectRowCount) {
+      inspectRowCount.textContent = `${info.row_count || 0} rows · ${cols.length} columns`;
+    }
+
+    const fillSelect = (selectEl, selectedVal, extraOptions = []) => {
+      if (!selectEl) return;
+      selectEl.innerHTML = "";
+      selectEl.classList.remove("needs-attention");
+
+      const placeholderOpt = document.createElement("option");
+      placeholderOpt.value = "";
+      placeholderOpt.textContent = "-- Select column --";
+      selectEl.appendChild(placeholderOpt);
+
+      extraOptions.forEach((extra) => {
+        const opt = document.createElement("option");
+        opt.value = extra.value;
+        opt.textContent = extra.label;
+        selectEl.appendChild(opt);
+      });
+
+      cols.forEach((col) => {
+        const opt = document.createElement("option");
+        opt.value = col;
+        opt.textContent = col;
+        selectEl.appendChild(opt);
+      });
+
+      const isExtraOpt = extraOptions.some((e) => e.value === selectedVal);
+      if (selectedVal && (cols.includes(selectedVal) || isExtraOpt)) {
+        selectEl.value = selectedVal;
+      } else if (extraOptions.length > 0) {
+        selectEl.value = extraOptions[0].value;
+      } else {
+        selectEl.value = "";
+        selectEl.classList.add("needs-attention");
+      }
+    };
+
+    fillSelect(mapReviewText, detected.review_text, [
+      { value: "__AUTO_SYNTHESIZE__", label: "Auto-synthesize record text from all columns" },
+    ]);
+    fillSelect(mapRating, detected.rating, [
+      { value: "__AUTO_SENTIMENT__", label: "Auto-estimate score from record text (no rating column)" },
+    ]);
+    fillSelect(mapProductId, detected.product_id, [
+      { value: "__DEFAULT_PRODUCT__", label: "Use single default group (CATALOG-ITEM)" },
+    ]);
+
+    if (mappingStatusNote) {
+      mappingStatusNote.innerHTML = `<span style="color:#047857;"><i class="fa-solid fa-circle-check"></i> Schema auto-mapped! You can adjust any column above or click Process & Index Dataset.</span>`;
+    }
+  }
+
+  if (btnRemoveFile) {
+    btnRemoveFile.addEventListener("click", () => {
+      resetUploadModalState();
+    });
+  }
+
+  function resetUploadModalState() {
+    selectedCsvFile = null;
+    if (fileInput) fileInput.value = "";
+    if (selectedBox) selectedBox.style.display = "none";
+    if (dropzone) dropzone.style.display = "block";
+    if (mappingBox) mappingBox.style.display = "none";
+    if (btnSubmitUpload) btnSubmitUpload.disabled = true;
+    if (btnCancelUpload) btnCancelUpload.disabled = false;
+    if (progressWrapper) progressWrapper.style.display = "none";
+    if (progressFill) progressFill.style.width = "0%";
+  }
+
+  // Submit upload to backend
+  if (btnSubmitUpload) {
+    btnSubmitUpload.addEventListener("click", async () => {
+      if (!selectedCsvFile) return;
+
+      if (mapReviewText && !mapReviewText.value) {
+        showDevNotice("Missing Review Column", "Please select which CSV column contains the review text.", "error");
+        return;
+      }
+      if (mapRating && !mapRating.value) {
+        showDevNotice("Missing Rating Column", "Please select a rating column or choose 'Auto-estimate from review text'.", "error");
+        return;
+      }
+
+      btnSubmitUpload.disabled = true;
+      if (btnCancelUpload) btnCancelUpload.disabled = true;
+      if (progressWrapper) progressWrapper.style.display = "block";
+
+      // Simulate step progression
+      let p = 15;
+      if (progressFill) progressFill.style.width = `${p}%`;
+      if (progressPercent) progressPercent.textContent = `${p}%`;
+      if (progressText) progressText.textContent = "Validating schema & cleaning rows...";
+
+      const pInterval = setInterval(() => {
+        if (p < 85) {
+          p += 12;
+          if (progressFill) progressFill.style.width = `${p}%`;
+          if (progressPercent) progressPercent.textContent = `${p}%`;
+          if (p > 50 && progressText) {
+            progressText.textContent = "Generating SentenceTransformer embeddings & building FAISS index...";
+          }
+        }
+      }, 400);
+
+      const formData = new FormData();
+      formData.append("file", selectedCsvFile);
+      if (mapReviewText && mapReviewText.value) formData.append("review_text_col", mapReviewText.value);
+      if (mapRating && mapRating.value) formData.append("rating_col", mapRating.value);
+      if (mapProductId && mapProductId.value) formData.append("product_id_col", mapProductId.value);
+
+      try {
+        const res = await fetch(`${API_BASE}/dataset/upload`, {
+          method: "POST",
+          body: formData,
+        });
+
+        clearInterval(pInterval);
+
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || "Failed to process dataset.");
+        }
+
+        const data = await res.json();
+        if (progressFill) progressFill.style.width = "100%";
+        if (progressPercent) progressPercent.textContent = "100%";
+        if (progressText) progressText.textContent = "Complete!";
+
+        showDevNotice(
+          "Dataset Activated",
+          `Successfully indexed ${data.stats.valid_rows} reviews across ${data.stats.product_count} products.`,
+          "success"
+        );
+
+        setTimeout(() => {
+          closeModal();
+          // Reload all views
+          loadExecutiveKPIs();
+          loadAnalyticsCharts();
+          loadDatasetStatus();
+
+          // Reset chat thread and append notification
+          if (elements.chatThread) {
+            elements.chatThread.innerHTML = "";
+            appendBotMessage(
+              `**New Dataset Loaded: \`${data.stats.active_dataset}\`**\n\n` +
+              `Successfully indexed **${data.stats.valid_rows} customer reviews** covering products: ` +
+              `\`${data.stats.unique_products.join(", ")}\`.\n\n` +
+              `You can now ask questions about these products!`
+            );
+          }
+        }, 600);
+      } catch (err) {
+        clearInterval(pInterval);
+        if (progressWrapper) progressWrapper.style.display = "none";
+        btnSubmitUpload.disabled = false;
+        if (btnCancelUpload) btnCancelUpload.disabled = false;
+        showDevNotice("Upload Failed", err.message, "error");
+      }
+    });
+  }
+
+  // Restore Default Dataset
+  if (btnRestoreDefault) {
+    btnRestoreDefault.addEventListener("click", async () => {
+      if (!confirm("Are you sure you want to restore the default electronics catalog (P101-P110)?")) {
+        return;
+      }
+      btnRestoreDefault.disabled = true;
+      try {
+        const res = await fetch(`${API_BASE}/dataset/reset-default`, { method: "POST" });
+        if (!res.ok) throw new Error("Failed to restore default dataset.");
+        const data = await res.json();
+
+        showDevNotice(
+          "Default Catalog Restored",
+          "Re-indexed default 50 customer reviews for products P101-P110.",
+          "info"
+        );
+
+        loadExecutiveKPIs();
+        loadAnalyticsCharts();
+        loadDatasetStatus();
+
+        if (elements.chatThread) {
+          elements.chatThread.innerHTML = "";
+          appendBotMessage(
+            "**Restored Default Catalog (P101–P110)**\n\n" +
+            "The system has been restored to the default 50 customer reviews. " +
+            "How can I help you analyze the catalog today?"
+          );
+        }
+      } catch (err) {
+        showDevNotice("Reset Failed", err.message, "error");
+      } finally {
+        btnRestoreDefault.disabled = false;
+      }
+    });
+  }
+}
