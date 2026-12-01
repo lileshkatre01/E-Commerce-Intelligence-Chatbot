@@ -3,6 +3,18 @@ name = "ecommerce-review-intelligence"
 version = "3.0.0"
 description = "E-commerce Customer Review Intelligence & Analytics Chatbot"
 requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.100.0",
+    "uvicorn>=0.23.0",
+    "pydantic>=2.0.0",
+    "google-genai>=0.1.1",
+    "pandas>=2.0.0",
+    "numpy>=1.24.0",
+    "python-dotenv>=1.0.0",
+    "python-multipart>=0.0.9",
+    "requests>=2.31.0",
+    "aiofiles>=23.2.1",
+]
 
 [tool.vercel]
 entrypoint = "backend.main:app"
