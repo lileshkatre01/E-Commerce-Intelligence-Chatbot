@@ -201,6 +201,9 @@ class ReviewAnalytics:
             "total_products": df["product_id"].nunique(),
             "overall_avg_rating": sentiment["avg_rating"],
             "sentiment_overview": {
+                "positive_count": sentiment["positive_count"],
+                "neutral_count": sentiment["neutral_count"],
+                "negative_count": sentiment["negative_count"],
                 "positive_pct": sentiment["positive_pct"],
                 "neutral_pct": sentiment["neutral_pct"],
                 "negative_pct": sentiment["negative_pct"],
@@ -244,22 +247,54 @@ class ReviewAnalytics:
                 )
 
         # Global metrics briefing
+        from backend.dataset_manager import DatasetManager
+        meta = DatasetManager.get_active_metadata()
+        dataset_name = meta.get("active_dataset", "Active Dataset")
+        orig_cols = meta.get("original_columns", [])
+        num_summary = meta.get("numeric_summary", {})
+
         top_complaint_lines = [
-            f"  * {c['topic']}: {c['count']} reviews (Affected: {', '.join(c['products'])})"
+            f"  * {c['topic']}: {c['count']} records (Affected: {', '.join(c['products'][:5])})"
             for c in summary["top_complaints"]
+            if c["count"] > 0
         ]
-        return (
-            f"Catalog E-Commerce Analytics Summary:\n"
-            f"- Total Catalog Reviews: {summary['total_reviews']} across {summary['total_products']} products (P101-P110)\n"
-            f"- Overall Catalog Rating: {summary['overall_avg_rating']} / 5.0 stars\n"
-            f"- Global Sentiment: {summary['sentiment_overview']['positive_pct']}% Positive, "
-            f"{summary['sentiment_overview']['neutral_pct']}% Neutral, "
-            f"{summary['sentiment_overview']['negative_pct']}% Negative\n"
-            f"- Most Complained-About Product: {summary['most_complained_product']['product_id']} "
-            f"(Avg Rating: {summary['most_complained_product']['avg_rating']}/5.0, "
-            f"{summary['most_complained_product']['negative_pct']}% Negative Reviews)\n"
-            f"- Top Complaint Topics:\n" + "\n".join(top_complaint_lines)
-        )
+
+        products = self.get_product_stats()
+        top_groups = sorted(products, key=lambda x: x["total_reviews"], reverse=True)[:10]
+        group_lines = [
+            f"  * {p['product_id']}: {p['total_reviews']} records, avg score {p['avg_rating']}/5.0 ({p['positive_pct']}% positive)"
+            for p in top_groups
+        ]
+
+        num_lines = [
+            f"  * {col}: min={vals['min']}, max={vals['max']}, avg={vals['avg']}"
+            for col, vals in num_summary.items()
+        ]
+
+        lines = [
+            f"Dataset Analytics Summary ({dataset_name}):",
+            f"- Total Records Analyzed: {summary['total_reviews']} across {summary['total_products']} unique categories/products",
+            f"- Columns in Dataset: {', '.join(orig_cols)}" if orig_cols else "",
+            f"- Overall Rating / Quality Score: {summary['overall_avg_rating']} / 5.0",
+            (
+                f"- Sentiment Distribution: {summary['sentiment_overview']['positive_pct']}% Positive, "
+                f"{summary['sentiment_overview']['neutral_pct']}% Neutral, "
+                f"{summary['sentiment_overview']['negative_pct']}% Negative"
+            ),
+            (
+                f"- Lowest Rated Entity: {summary['most_complained_product']['product_id']} "
+                f"(Avg: {summary['most_complained_product']['avg_rating']}/5.0, "
+                f"{summary['most_complained_product']['negative_pct']}% Negative)"
+            ) if summary.get("most_complained_product") else "",
+        ]
+        if group_lines:
+            lines.append("- Top Entities / Categories by Volume:\n" + "\n".join(group_lines))
+        if num_lines:
+            lines.append("- Numeric Column Statistics (sampled rows):\n" + "\n".join(num_lines))
+        if top_complaint_lines:
+            lines.append("- Matched Complaint Topics:\n" + "\n".join(top_complaint_lines))
+
+        return "\n".join(line for line in lines if line)
 
 
 # Global singleton instance and functional helper

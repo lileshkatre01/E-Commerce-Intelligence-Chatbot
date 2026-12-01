@@ -1184,6 +1184,10 @@ body {
   background: linear-gradient(180deg, #10b981 0%, #34d399 100%);
 }
 
+.dev-toast.error::before {
+  background: linear-gradient(180deg, #ef4444 0%, #f87171 100%);
+}
+
 .dev-toast-icon {
   width: 34px;
   height: 34px;
@@ -1206,6 +1210,11 @@ body {
 .dev-toast.success .dev-toast-icon {
   background-color: var(--success-light);
   color: var(--success);
+}
+
+.dev-toast.error .dev-toast-icon {
+  background-color: var(--danger-light);
+  color: var(--danger);
 }
 
 .dev-toast-content {
@@ -1238,6 +1247,11 @@ body {
 .dev-toast.success .dev-toast-badge {
   color: #065f46;
   background: #d1fae5;
+}
+
+.dev-toast.error .dev-toast-badge {
+  color: #b91c1c;
+  background: #fee2e2;
 }
 
 .dev-toast-title {
@@ -1284,6 +1298,10 @@ body {
 
 .dev-toast.success .dev-toast-progress {
   background: #10b981;
+}
+
+.dev-toast.error .dev-toast-progress {
+  background: #ef4444;
 }
 
 @keyframes slideInDown {
@@ -1494,6 +1512,66 @@ body {
   font-size: 0.78rem;
   color: var(--text-body);
   line-height: 1.5;
+}
+
+.column-mapping-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-top: 12px;
+}
+
+.column-mapping-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-dark);
+}
+
+.column-mapping-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.column-map-row {
+  display: grid;
+  grid-template-columns: 125px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.column-map-row label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-body);
+}
+
+.column-map-select {
+  width: 100%;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  font-family: inherit;
+  color: var(--text-dark);
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  outline: none;
+}
+
+.column-map-select.needs-attention {
+  border-color: #f59e0b;
+  background: #fffbeb;
+}
+
+.mapping-status-note {
+  margin-top: 8px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
 }
 
 

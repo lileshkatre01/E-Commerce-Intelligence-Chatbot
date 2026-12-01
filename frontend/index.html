@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ReviewIQ Enterprise | E-Commerce Customer Intelligence Suite</title>
-  <link rel="stylesheet" href="style.css?v=8">
+  <link rel="stylesheet" href="style.css?v=10">
   <!-- Google Fonts: Inter -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -567,8 +567,30 @@
           <button class="icon-action-btn" id="btn-remove-selected-file" title="Remove file"><i class="fa-solid fa-trash-can" style="color: #ef4444;"></i></button>
         </div>
 
+        <div id="column-mapping-box" class="column-mapping-box" style="display: none;">
+          <div class="column-mapping-header">
+            <span><i class="fa-solid fa-table-columns" style="color: #2563eb; margin-right: 6px;"></i>Column Mapping</span>
+            <span id="inspect-row-count" style="font-weight: 500; color: #64748b; font-size: 0.74rem;"></span>
+          </div>
+          <div class="column-mapping-grid">
+            <div class="column-map-row">
+              <label for="map-review-text">Review Text *</label>
+              <select id="map-review-text" class="column-map-select"></select>
+            </div>
+            <div class="column-map-row">
+              <label for="map-rating">Rating / Score *</label>
+              <select id="map-rating" class="column-map-select"></select>
+            </div>
+            <div class="column-map-row">
+              <label for="map-product-id">Product ID</label>
+              <select id="map-product-id" class="column-map-select"></select>
+            </div>
+          </div>
+          <div id="mapping-status-note" class="mapping-status-note"></div>
+        </div>
+
         <div class="upload-guidelines-box">
-          <strong>Smart Auto-Mapping:</strong> System automatically detects columns for <em>Review Text</em> (comment, feedback, review), <em>Rating</em> (stars, score, 1-5 or 1-10), and <em>Product ID</em> (product, item_id, asin).
+          <strong>Smart Auto-Mapping:</strong> System automatically detects columns for <em>Review Text</em> (comment, feedback, review), <em>Rating</em> (stars, score, 1-5 or 1-10, or sentiment), and <em>Product ID</em> (product, item_id, asin).
         </div>
 
         <div id="upload-progress-wrapper" class="upload-progress-wrapper" style="display: none;">
@@ -617,6 +639,6 @@
   <!-- FLOATING NOTIFICATION TOAST CONTAINER -->
   <div class="dev-toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

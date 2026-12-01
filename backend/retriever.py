@@ -56,8 +56,24 @@ class ReviewMatch:
         )
 
 
-def extract_product_id_from_query(query: str) -> Optional[str]:
-    """Auto-detect product ID mentioned in text (e.g. 'P101', 'p102')."""
+def extract_product_id_from_query(
+    query: str,
+    known_products: Optional[List[str]] = None,
+) -> Optional[str]:
+    """Auto-detect product or entity ID mentioned in text (supports any uploaded dataset)."""
+    if known_products:
+        # Match longest entity names first with word boundaries
+        candidates = sorted(
+            {str(p).strip() for p in known_products if p and str(p).strip() not in ("CATALOG-ITEM", "N/A")},
+            key=len,
+            reverse=True,
+        )
+        for prod in candidates:
+            if len(prod) < 2:
+                continue
+            if re.search(rf"(?<!\w){re.escape(prod)}(?!\w)", query, re.IGNORECASE):
+                return prod.upper()
+
     match = re.search(r"\b(P\d{3})\b", query, re.IGNORECASE)
     return match.group(1).upper() if match else None
 
@@ -201,8 +217,13 @@ class ReviewRetriever:
         if self._index is None:
             self.build_or_load_index()
 
-        # Auto-detect product ID from query if not explicitly passed
-        target_product = product_id.upper().strip() if product_id else extract_product_id_from_query(query)
+        # Auto-detect product/entity ID from query if not explicitly passed
+        known_products = [m.get("product_id", "") for m in self.metadata]
+        target_product = (
+            product_id.upper().strip()
+            if product_id
+            else extract_product_id_from_query(query, known_products=known_products)
+        )
 
         # Encode & L2-normalize query vector for Cosine Similarity
         query_vec = self.model.encode([query])

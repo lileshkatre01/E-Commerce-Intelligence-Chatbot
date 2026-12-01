@@ -2,7 +2,7 @@ import argparse
 import io
 import sys
 from typing import Any, Dict, List, Optional
-from fastapi import FastAPI, HTTPException, Query, UploadFile, File
+from fastapi import FastAPI, HTTPException, Query, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 import pandas as pd
 from pydantic import BaseModel, Field
@@ -39,15 +39,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def disable_frontend_cache(request: Request, call_next):
+    """Ensure browser always fetches latest frontend HTML/JS/CSS without stale cache."""
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 # Global singleton instances
 retriever = ReviewRetriever()
 analytics = ReviewAnalytics()
 chatbot = ReviewChatbot(retriever=retriever, analytics=analytics)
 dataset_manager = DatasetManager()
-active_dataset_meta: Dict[str, Any] = {
-    "active_dataset": "Default Catalog (P101-P110)",
-    "is_default": True
-}
+active_dataset_meta: Dict[str, Any] = DatasetManager.get_active_metadata()
 
 
 class ChatRequest(BaseModel):
@@ -286,8 +295,33 @@ def get_dataset_status():
         raise HTTPException(status_code=500, detail=f"Failed to fetch dataset status: {e}")
 
 
+@app.post("/dataset/inspect")
+async def inspect_custom_dataset(file: UploadFile = File(...)):
+    """Inspect uploaded CSV headers and suggest automatic column mappings."""
+    if not file.filename.lower().endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only CSV files (.csv) are supported.")
+
+    try:
+        contents = await file.read()
+        df = DatasetManager.read_csv_bytes(contents, max_rows=200)
+        return {
+            "status": "success",
+            "filename": file.filename,
+            **DatasetManager.inspect_csv(df),
+        }
+    except ValueError as val_err:
+        raise HTTPException(status_code=422, detail=str(val_err))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"CSV Parsing Error: {e}")
+
+
 @app.post("/dataset/upload")
-async def upload_custom_dataset(file: UploadFile = File(...)):
+async def upload_custom_dataset(
+    file: UploadFile = File(...),
+    review_text_col: Optional[str] = Form(None),
+    rating_col: Optional[str] = Form(None),
+    product_id_col: Optional[str] = Form(None),
+):
     """Upload a custom CSV review file, validate, sanitize, and re-index on the fly."""
     if not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Only CSV files (.csv) are supported.")
@@ -295,16 +329,23 @@ async def upload_custom_dataset(file: UploadFile = File(...)):
     try:
         contents = await file.read()
         try:
-            df = pd.read_csv(io.BytesIO(contents), on_bad_lines="skip")
+            df = DatasetManager.read_csv_bytes(contents, max_rows=2500)
         except Exception as parse_err:
             raise HTTPException(status_code=400, detail=f"CSV Parsing Error: {parse_err}")
+
+        column_mapping = {
+            "review_text": review_text_col,
+            "rating": rating_col,
+            "product_id": product_id_col,
+        }
 
         stats = dataset_manager.activate_custom_dataset(
             df=df,
             filename=file.filename,
             retriever=retriever,
             analytics=analytics,
-            chatbot=chatbot
+            chatbot=chatbot,
+            column_mapping=column_mapping,
         )
 
         active_dataset_meta["active_dataset"] = file.filename
@@ -315,6 +356,8 @@ async def upload_custom_dataset(file: UploadFile = File(...)):
             "message": f"Dataset '{file.filename}' processed and indexed successfully!",
             "stats": stats
         }
+    except HTTPException:
+        raise
     except ValueError as val_err:
         raise HTTPException(status_code=422, detail=str(val_err))
     except Exception as e:
