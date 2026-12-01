@@ -15,6 +15,8 @@ ENV/
 # Data & Index caches (keep structure, exclude generated binaries/pkls if desired)
 data/faiss_index/*.index
 data/faiss_index/*.pkl
+data/faiss_index/*.npy
+data/active_dataset.json
 !data/faiss_index/.gitkeep
 
 # IDEs & System

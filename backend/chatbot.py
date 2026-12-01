@@ -59,10 +59,20 @@ class ReviewChatbot:
             if not key or key.strip() in ("", "your_gemini_api_key_here"):
                 return None
             try:
-                self._client = genai.Client(api_key=key.strip())
-            except Exception as init_err:
-                print(f"[ReviewChatbot] GenAI client init error: {init_err}")
-                return None
+                from google.genai import types
+
+                self._client = genai.Client(
+                    api_key=key.strip(),
+                    http_options=types.HttpOptions(
+                        retry_options=types.HttpRetryOptions(attempts=1)
+                    ),
+                )
+            except Exception:
+                try:
+                    self._client = genai.Client(api_key=key.strip())
+                except Exception as init_err:
+                    print(f"[ReviewChatbot] GenAI client init error: {init_err}")
+                    return None
         return self._client
 
     def _format_history(self) -> str:
@@ -87,8 +97,7 @@ class ReviewChatbot:
         """Synthesize answers using both quantitative analytics and qualitative RAG context."""
         from backend.dataset_manager import DatasetManager
 
-        if self.retriever._index is None:
-            self.retriever.build_or_load_index()
+        _ = self.retriever.index
 
         known_products = [m.get("product_id", "") for m in self.retriever.metadata]
         detected_product = product_id or extract_product_id_from_query(question, known_products=known_products)

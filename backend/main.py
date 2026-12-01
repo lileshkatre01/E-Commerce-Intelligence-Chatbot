@@ -157,7 +157,8 @@ def health_check():
             "status": "healthy",
             "indexed_documents": doc_count,
             "analytics_records": df_count,
-            "similarity_metric": "Cosine Similarity (IndexFlatIP)",
+            "similarity_metric": "Cosine Similarity (Gemini Embeddings / NumPy)",
+            "embedding_backend": retriever._embedding_backend,
             "model": GEMINI_MODEL,
         }
     except Exception as e:

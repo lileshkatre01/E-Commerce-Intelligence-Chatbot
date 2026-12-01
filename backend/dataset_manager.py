@@ -11,7 +11,9 @@ from backend.config import (
     DATA_DIR,
     DOCUMENTS_PICKLE_PATH,
     FAISS_INDEX_PATH,
+    REPO_DATA_DIR,
     REVIEWS_CSV_PATH,
+    ensure_writable_data_dir,
 )
 
 
@@ -61,9 +63,13 @@ class DatasetManager:
     MAX_INDEX_ROWS = 1000
 
     def __init__(self):
-        # Ensure default backup exists
-        if REVIEWS_CSV_PATH.exists() and not self.DEFAULT_BACKUP_PATH.exists():
-            shutil.copy(REVIEWS_CSV_PATH, self.DEFAULT_BACKUP_PATH)
+        # Ensure writable data directory is seeded and default backup exists
+        ensure_writable_data_dir()
+        try:
+            if REVIEWS_CSV_PATH.exists() and not self.DEFAULT_BACKUP_PATH.exists():
+                shutil.copy(REVIEWS_CSV_PATH, self.DEFAULT_BACKUP_PATH)
+        except Exception as e:
+            print(f"[DatasetManager] Init backup notice: {e}")
 
     @staticmethod
     def read_csv_bytes(contents: bytes, max_rows: Optional[int] = 2500) -> pd.DataFrame:
@@ -498,8 +504,12 @@ class DatasetManager:
         chatbot
     ) -> Dict[str, Any]:
         """Restore the original pre-packaged reviews dataset."""
+        ensure_writable_data_dir()
+        repo_default = REPO_DATA_DIR / "reviews_default.csv"
         if self.DEFAULT_BACKUP_PATH.exists():
             shutil.copy(self.DEFAULT_BACKUP_PATH, REVIEWS_CSV_PATH)
+        elif repo_default.exists():
+            shutil.copy(repo_default, REVIEWS_CSV_PATH)
         else:
             retriever.ensure_data_exists()
 

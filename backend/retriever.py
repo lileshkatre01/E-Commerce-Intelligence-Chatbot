@@ -1,3 +1,5 @@
+import hashlib
+import os
 import pickle
 import re
 from pathlib import Path
@@ -11,10 +13,13 @@ from backend.config import (
     DATASET_URL,
     DOCUMENTS_PICKLE_PATH,
     EMBEDDING_MODEL_NAME,
+    EMBEDDINGS_NPY_PATH,
     FAISS_INDEX_DIR,
     FAISS_INDEX_PATH,
+    GEMINI_API_KEY,
     REVIEWS_CSV_PATH,
     SIMILARITY_THRESHOLD,
+    ensure_writable_data_dir,
 )
 
 
@@ -62,7 +67,6 @@ def extract_product_id_from_query(
 ) -> Optional[str]:
     """Auto-detect product or entity ID mentioned in text (supports any uploaded dataset)."""
     if known_products:
-        # Match longest entity names first with word boundaries
         candidates = sorted(
             {str(p).strip() for p in known_products if p and str(p).strip() not in ("CATALOG-ITEM", "N/A")},
             key=len,
@@ -79,10 +83,12 @@ def extract_product_id_from_query(
 
 
 class ReviewRetriever:
-    """Handles loading reviews, normalized embeddings for Cosine Similarity,
+    """Lightweight serverless-ready vector retriever using L2-normalized embeddings
 
-    FAISS IndexFlatIP, metadata filtering, and threshold validation.
+    and Cosine Similarity via NumPy (backed by Gemini Embeddings with TF-IDF fallback).
     """
+
+    TFIDF_DIM = 512
 
     def __init__(
         self,
@@ -90,35 +96,44 @@ class ReviewRetriever:
         csv_path: Path = REVIEWS_CSV_PATH,
         index_path: Path = FAISS_INDEX_PATH,
         docs_path: Path = DOCUMENTS_PICKLE_PATH,
+        embeddings_path: Path = EMBEDDINGS_NPY_PATH,
     ):
         self.model_name = model_name
         self.csv_path = Path(csv_path)
         self.index_path = Path(index_path)
         self.docs_path = Path(docs_path)
+        self.embeddings_path = Path(embeddings_path)
 
-        self._model = None
-        self._index = None
+        self._client = None
+        self._embeddings: Optional[np.ndarray] = None
+        self._embedding_backend: str = "unknown"
         self.documents: List[str] = []
         self.metadata: List[Dict[str, Any]] = []
 
     @property
-    def model(self):
-        """Lazy load SentenceTransformer model."""
-        if self._model is None:
-            from sentence_transformers import SentenceTransformer
+    def genai_client(self):
+        """Lazy-initialize Google GenAI client if GEMINI_API_KEY is available."""
+        if self._client is None:
+            key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or GEMINI_API_KEY or ""
+            if key and key.strip() not in ("", "your_gemini_api_key_here"):
+                try:
+                    from google import genai
 
-            self._model = SentenceTransformer(self.model_name)
-        return self._model
+                    self._client = genai.Client(api_key=key.strip())
+                except Exception as e:
+                    print(f"[ReviewRetriever] GenAI client init notice: {e}")
+        return self._client
 
     @property
     def index(self):
-        """Lazy access to FAISS index."""
-        if self._index is None:
+        """Lazy access to embedding matrix."""
+        if self._embeddings is None:
             self.build_or_load_index()
-        return self._index
+        return self._embeddings
 
     def ensure_data_exists(self) -> None:
-        """Download reviews.csv if missing."""
+        """Seed or download reviews.csv if missing."""
+        ensure_writable_data_dir()
         if not self.csv_path.exists():
             self.csv_path.parent.mkdir(parents=True, exist_ok=True)
             print(f"Downloading reviews dataset from {DATASET_URL}...")
@@ -133,10 +148,11 @@ class ReviewRetriever:
         df = pd.read_csv(self.csv_path)
         docs = []
         meta = []
-        for _, row in df.iterrows():
-            review_id = str(row.get("review_id", "")).strip()
+        for idx, row in df.iterrows():
+            review_id = str(row.get("review_id", idx + 1)).strip()
             product_id = str(row.get("product_id", "N/A")).strip().upper()
-            rating = int(row.get("rating", 0))
+            raw_rating = pd.to_numeric(row.get("rating", 0), errors="coerce")
+            rating = int(raw_rating) if pd.notna(raw_rating) else 0
             review_text = str(row.get("review_text", "")).strip()
 
             source_label = f"Review {review_id}" if review_id else f"Review for {product_id}"
@@ -159,48 +175,141 @@ class ReviewRetriever:
             )
         return docs, meta
 
+    @staticmethod
+    def _normalize_rows(vectors: np.ndarray) -> np.ndarray:
+        """L2-normalize embedding rows for exact Cosine Similarity via dot product."""
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        return (vectors / norms).astype(np.float32)
+
+    @classmethod
+    def _encode_tfidf_hash(cls, texts: List[str]) -> np.ndarray:
+        """Zero-dependency deterministic feature-hashed vector encoder (offline fallback)."""
+        mat = np.zeros((len(texts), cls.TFIDF_DIM), dtype=np.float32)
+        for row_idx, text in enumerate(texts):
+            tokens = re.findall(r"[a-z0-9]{2,}", text.lower())
+            if not tokens:
+                continue
+            # Include unigrams + character 4-grams for partial word matching
+            features = list(tokens)
+            for tok in tokens:
+                if len(tok) >= 4:
+                    for i in range(len(tok) - 3):
+                        features.append(tok[i : i + 4])
+            for feat in features:
+                bucket = int(hashlib.md5(feat.encode("utf-8")).hexdigest(), 16) % cls.TFIDF_DIM
+                mat[row_idx, bucket] += 1.0
+        # Sublinear TF scaling
+        mat = np.log1p(mat)
+        return cls._normalize_rows(mat)
+
+    def _encode_texts(self, texts: List[str]) -> Tuple[np.ndarray, str]:
+        """Encode texts using Gemini Embeddings API, falling back to local hash vectors if unavailable."""
+        client = self.genai_client
+        if client is not None:
+            model_candidates = [
+                self.model_name if "embed" in self.model_name.lower() else "gemini-embedding-001",
+                "gemini-embedding-001",
+            ]
+            # Deduplicate preserving order
+            seen = set()
+            models_to_try = [m for m in model_candidates if not (m in seen or seen.add(m))]
+
+            for emb_model in models_to_try:
+                try:
+                    all_vecs: List[List[float]] = []
+                    batch_size = 100
+                    for start in range(0, len(texts), batch_size):
+                        batch = texts[start : start + batch_size]
+                        resp = client.models.embed_content(
+                            model=emb_model,
+                            contents=batch,
+                        )
+                        all_vecs.extend([e.values for e in resp.embeddings])
+                    arr = np.array(all_vecs, dtype=np.float32)
+                    return self._normalize_rows(arr), emb_model
+                except Exception as emb_err:
+                    print(f"[ReviewRetriever] Gemini embedding ({emb_model}) notice: {emb_err}")
+
+        return self._encode_tfidf_hash(texts), "tfidf-hash"
+
     def build_or_load_index(self, force_rebuild: bool = False):
-        """Build or load FAISS IndexFlatIP with L2-normalized embeddings for Cosine Similarity."""
-        import faiss
+        """Build or load L2-normalized embedding matrix for Cosine Similarity search."""
+        ensure_writable_data_dir()
 
-        if not force_rebuild and self.index_path.exists() and self.docs_path.exists():
-            print(f"Loading existing FAISS index from {self.index_path}...")
-            self._index = faiss.read_index(str(self.index_path))
-            with open(self.docs_path, "rb") as f:
-                data = pickle.load(f)
-                if isinstance(data, dict):
-                    self.documents = data.get("documents", [])
-                    self.metadata = data.get("metadata", [])
-                else:
-                    self.documents = data
-                    self.metadata = []
-            print(f"Loaded {len(self.documents)} indexed documents.")
-            return self._index
+        if (
+            not force_rebuild
+            and self.embeddings_path.exists()
+            and self.docs_path.exists()
+        ):
+            try:
+                with open(self.docs_path, "rb") as f:
+                    data = pickle.load(f)
+                cached_docs = data.get("documents", []) if isinstance(data, dict) else data
+                cached_meta = data.get("metadata", []) if isinstance(data, dict) else []
+                cached_backend = data.get("backend", "unknown") if isinstance(data, dict) else "unknown"
+                loaded_emb = np.load(str(self.embeddings_path))
 
-        print("Building new FAISS Cosine Similarity index from reviews...")
+                # Rebuild automatically if API key is now available and cached index was offline fallback
+                if not (cached_backend == "tfidf-hash" and self.genai_client is not None):
+                    if len(cached_docs) == loaded_emb.shape[0] and len(cached_docs) > 0:
+                        self.documents = cached_docs
+                        self.metadata = cached_meta
+                        self._embedding_backend = cached_backend
+                        self._embeddings = loaded_emb
+                        print(f"Loaded {len(self.documents)} indexed documents ({cached_backend}).")
+                        return self._embeddings
+            except Exception as load_err:
+                print(f"[ReviewRetriever] Cache reload notice: {load_err}")
+
+        print("Building new Cosine Similarity index from records...")
         self.documents, self.metadata = self.load_documents_from_csv()
         if not self.documents:
             raise ValueError("No review documents found to build index.")
 
-        print(f"Encoding {len(self.documents)} documents with {self.model_name}...")
-        embeddings = self.model.encode(self.documents)
-        embeddings = np.array(embeddings, dtype=np.float32)
+        self._embeddings, self._embedding_backend = self._encode_texts(self.documents)
 
-        # L2-normalize vectors so Inner Product (IndexFlatIP) equals Cosine Similarity
-        faiss.normalize_L2(embeddings)
+        try:
+            self.embeddings_path.parent.mkdir(parents=True, exist_ok=True)
+            np.save(str(self.embeddings_path), self._embeddings)
+            with open(self.docs_path, "wb") as f:
+                pickle.dump(
+                    {
+                        "documents": self.documents,
+                        "metadata": self.metadata,
+                        "backend": self._embedding_backend,
+                    },
+                    f,
+                )
+            print(f"Index built ({self._embedding_backend}) and persisted at {self.embeddings_path}")
+        except Exception as save_err:
+            print(f"[ReviewRetriever] Persist warning (continuing in memory): {save_err}")
 
-        dimension = embeddings.shape[1]
-        self._index = faiss.IndexFlatIP(dimension)
-        self._index.add(embeddings)
+        return self._embeddings
 
-        # Persist index and metadata
-        self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        faiss.write_index(self._index, str(self.index_path))
-        with open(self.docs_path, "wb") as f:
-            pickle.dump({"documents": self.documents, "metadata": self.metadata}, f)
+    def _encode_query(self, query: str) -> np.ndarray:
+        """Encode query vector matching the active index backend dimension."""
+        if self._embedding_backend != "tfidf-hash" and self.genai_client is not None:
+            try:
+                resp = self.genai_client.models.embed_content(
+                    model=self._embedding_backend,
+                    contents=[query],
+                )
+                q_arr = np.array([resp.embeddings[0].values], dtype=np.float32)
+                q_norm = self._normalize_rows(q_arr)
+                if self._embeddings is not None and q_norm.shape[1] == self._embeddings.shape[1]:
+                    return q_norm[0]
+            except Exception as q_err:
+                print(f"[ReviewRetriever] Query embed notice: {q_err}")
 
-        print(f"Index successfully built and persisted at {self.index_path}")
-        return self._index
+        if self._embeddings is not None and self._embeddings.shape[1] == self.TFIDF_DIM:
+            return self._encode_tfidf_hash([query])[0]
+
+        # Dimension mismatch recovery: rebuild index with current active backend
+        self.build_or_load_index(force_rebuild=True)
+        if self._embedding_backend == "tfidf-hash":
+            return self._encode_tfidf_hash([query])[0]
+        return self._encode_query(query)
 
     def retrieve_matches(
         self,
@@ -212,12 +321,9 @@ class ReviewRetriever:
         similarity_threshold: Optional[float] = SIMILARITY_THRESHOLD,
     ) -> List[ReviewMatch]:
         """Retrieve top k reviews matching query, filters, and similarity threshold."""
-        import faiss
-
-        if self._index is None:
+        if self._embeddings is None:
             self.build_or_load_index()
 
-        # Auto-detect product/entity ID from query if not explicitly passed
         known_products = [m.get("product_id", "") for m in self.metadata]
         target_product = (
             product_id.upper().strip()
@@ -225,40 +331,36 @@ class ReviewRetriever:
             else extract_product_id_from_query(query, known_products=known_products)
         )
 
-        # Encode & L2-normalize query vector for Cosine Similarity
-        query_vec = self.model.encode([query])
-        query_vec = np.array(query_vec, dtype=np.float32)
-        faiss.normalize_L2(query_vec)
+        query_vec = self._encode_query(query)
+        sims = self._embeddings @ query_vec
 
-        # If metadata filters are requested, search the entire collection to avoid starvation
         has_filters = bool(target_product or min_rating is not None or max_rating is not None)
         if has_filters:
-            candidate_count = len(self.documents)
+            candidate_indices = np.argsort(sims)[::-1]
         else:
             candidate_count = min(len(self.documents), max(k * CANDIDATE_POOL_MULTIPLIER, 20))
-
-        similarities, indices = self._index.search(query_vec, k=candidate_count)
+            candidate_indices = np.argsort(sims)[::-1][:candidate_count]
 
         matches: List[ReviewMatch] = []
-        thresh = similarity_threshold if similarity_threshold is not None else -1.0
+        # Adaptive lower floor when offline TF-IDF hash vectors are used
+        effective_thresh = similarity_threshold if similarity_threshold is not None else -1.0
+        if self._embedding_backend == "tfidf-hash" and effective_thresh > 0.15:
+            effective_thresh = 0.08
 
-        for sim, idx in zip(similarities[0], indices[0]):
-            if idx < 0 or idx >= len(self.documents):
-                continue
+        for idx in candidate_indices:
+            idx = int(idx)
+            sim = float(sims[idx])
 
-            # Cosine similarity threshold guard
-            if sim < thresh:
+            if sim < effective_thresh:
                 continue
 
             meta = self.metadata[idx] if idx < len(self.metadata) else {}
             item_product = str(meta.get("product_id", "")).upper()
             item_rating = meta.get("rating", 0)
 
-            # Metadata Filter: Product ID
             if target_product and item_product != target_product:
                 continue
 
-            # Metadata Filter: Rating range
             if min_rating is not None and item_rating < min_rating:
                 continue
             if max_rating is not None and item_rating > max_rating:
@@ -312,7 +414,6 @@ class ReviewRetriever:
         return context
 
 
-# Global singleton instance and functional interface
 _default_retriever: Optional[ReviewRetriever] = None
 
 
@@ -325,7 +426,7 @@ def get_retriever() -> ReviewRetriever:
 
 
 def retrieve_reviews(query: str, k: int = 5) -> str:
-    """Convenience function: Query the FAISS vector index for top k relevant reviews."""
+    """Convenience function: Query the vector index for top k relevant reviews."""
     return get_retriever().retrieve_context(query, k=k)
 
 
