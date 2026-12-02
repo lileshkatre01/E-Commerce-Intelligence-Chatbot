@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -11,6 +12,7 @@ from backend.config import (
     DATA_DIR,
     DOCUMENTS_PICKLE_PATH,
     FAISS_INDEX_PATH,
+    IS_VERCEL,
     REPO_DATA_DIR,
     REVIEWS_CSV_PATH,
     ensure_writable_data_dir,
@@ -60,7 +62,7 @@ class DatasetManager:
     CUSTOM_CSV_PATH = DATA_DIR / "reviews_custom.csv"
     DATASET_METADATA_PATH = DATA_DIR / "active_dataset.json"
 
-    MAX_INDEX_ROWS = 1000
+    MAX_INDEX_ROWS = 400 if IS_VERCEL else 1000
 
     def __init__(self):
         # Ensure writable data directory is seeded and default backup exists
@@ -72,11 +74,44 @@ class DatasetManager:
             print(f"[DatasetManager] Init backup notice: {e}")
 
     @staticmethod
-    def read_csv_bytes(contents: bytes, max_rows: Optional[int] = 2500) -> pd.DataFrame:
-        """Read CSV bytes safely across common encodings, delimiters, and large files."""
+    def _recover_truncated_csv(text: str, max_rows: Optional[int] = 2500) -> pd.DataFrame:
+        """Recover complete rows from a sliced/truncated multi-line CSV chunk."""
+        rows: List[List[str]] = []
+        reader = csv.reader(io.StringIO(text))
+        try:
+            for row in reader:
+                rows.append(row)
+                if max_rows and len(rows) > max_rows + 1:
+                    break
+        except csv.Error:
+            # Drop the incomplete trailing row caused by slicing mid-quote
+            pass
+
+        if len(rows) < 2:
+            raise ValueError("CSV contains insufficient valid rows.")
+
+        header = rows[0]
+        expected_len = len(header)
+        valid_rows = [r for r in rows[1:] if len(r) == expected_len]
+        if not valid_rows:
+            # Keep non-empty rows padded/trimmed if column count varies slightly
+            valid_rows = [
+                (r + [""] * expected_len)[:expected_len]
+                for r in rows[1:-1]
+                if any(cell.strip() for cell in r)
+            ]
+        return pd.DataFrame(valid_rows, columns=header)
+
+    @classmethod
+    def read_csv_bytes(cls, contents: bytes, max_rows: Optional[int] = 2500) -> pd.DataFrame:
+        """Read CSV bytes safely across common encodings, delimiters, and sliced large files."""
         for encoding in ("utf-8-sig", "utf-8", "latin-1"):
             try:
-                text = contents.decode(encoding)
+                text = contents.decode(encoding, errors="ignore" if encoding == "latin-1" else "strict")
+            except UnicodeDecodeError:
+                continue
+
+            try:
                 df = pd.read_csv(io.StringIO(text), nrows=max_rows, on_bad_lines="skip")
                 # Retry with delimiter sniffing if everything collapsed into 1 column
                 if len(df.columns) == 1 and any(sep in text[:500] for sep in (";", "\t", "|")):
@@ -90,8 +125,8 @@ class DatasetManager:
                     if len(df_alt.columns) > 1:
                         return df_alt
                 return df
-            except UnicodeDecodeError:
-                continue
+            except pd.errors.ParserError:
+                return cls._recover_truncated_csv(text, max_rows=max_rows)
         raise ValueError("Unable to decode CSV file. Please save as UTF-8 CSV.")
 
     @classmethod

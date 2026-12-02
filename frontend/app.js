@@ -1253,52 +1253,85 @@ function initDatasetUploadHandlers() {
     });
   }
 
+  const MAX_INSPECT_BYTES = 256 * 1024; // 256 KB slice for instant header inspection
+  const MAX_UPLOAD_BYTES = 2.5 * 1024 * 1024; // 2.5 MB slice (safely under Vercel 4.5 MB payload limit)
+
+  function sliceCsvFile(file, maxBytes) {
+    if (!file || file.size <= maxBytes) return file;
+    const slicedBlob = file.slice(0, maxBytes, "text/csv");
+    return new File([slicedBlob], file.name, { type: "text/csv" });
+  }
+
+  function formatFileSize(bytes) {
+    if (bytes >= 1024 * 1024) {
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  async function extractErrorDetail(res, fallbackMsg) {
+    const text = await res.text().catch(() => "");
+    try {
+      const json = JSON.parse(text);
+      return json.detail || fallbackMsg;
+    } catch {
+      return text ? `${fallbackMsg} (HTTP ${res.status}: ${text.slice(0, 120)})` : `${fallbackMsg} (HTTP ${res.status})`;
+    }
+  }
+
   async function handleFileSelection(file) {
     if (!file.name.toLowerCase().endsWith(".csv")) {
       showDevNotice("Invalid File Type", "Please upload a valid .csv file.", "error");
       return;
     }
     selectedCsvFile = file;
+    const isLargeFile = file.size > MAX_UPLOAD_BYTES;
     if (selectedFilename) selectedFilename.textContent = file.name;
-    if (selectedFilesize) selectedFilesize.textContent = `${(file.size / 1024).toFixed(1)} KB`;
+    if (selectedFilesize) {
+      selectedFilesize.textContent = isLargeFile
+        ? `${formatFileSize(file.size)} (auto-sampling first 2.5 MB for fast cloud indexing)`
+        : formatFileSize(file.size);
+    }
     if (selectedBox) selectedBox.style.display = "flex";
     if (dropzone) dropzone.style.display = "none";
     if (btnSubmitUpload) btnSubmitUpload.disabled = true;
 
-    // Inspect CSV columns from backend so user can verify/map non-standard headers
+    // Inspect CSV columns from backend using a small 256 KB slice so even 1GB+ files work instantaneously
     if (mappingBox) mappingBox.style.display = "block";
     if (mappingStatusNote) mappingStatusNote.textContent = "Inspecting CSV columns...";
     if (inspectRowCount) inspectRowCount.textContent = "";
 
     try {
       const inspectForm = new FormData();
-      inspectForm.append("file", file);
+      inspectForm.append("file", sliceCsvFile(file, MAX_INSPECT_BYTES));
       const res = await fetch(`${API_BASE}/dataset/inspect`, {
         method: "POST",
         body: inspectForm,
       });
 
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Could not read CSV headers.");
+        const msg = await extractErrorDetail(res, "Could not read CSV headers.");
+        throw new Error(msg);
       }
 
       const info = await res.json();
-      populateColumnMapper(info);
+      populateColumnMapper(info, isLargeFile);
       if (btnSubmitUpload) btnSubmitUpload.disabled = false;
     } catch (err) {
       if (mappingBox) mappingBox.style.display = "none";
-      if (btnSubmitUpload) btnSubmitUpload.disabled = false;
-      showDevNotice("CSV Inspection Notice", err.message, "error");
+      if (btnSubmitUpload) btnSubmitUpload.disabled = true;
+      showDevNotice("CSV Inspection Failed", err.message, "error");
     }
   }
 
-  function populateColumnMapper(info) {
+  function populateColumnMapper(info, isLargeFile = false) {
     const cols = info.columns || [];
     const detected = info.detected_columns || {};
 
     if (inspectRowCount) {
-      inspectRowCount.textContent = `${info.row_count || 0} rows · ${cols.length} columns`;
+      inspectRowCount.textContent = isLargeFile
+        ? `Sampled preview · ${cols.length} columns`
+        : `${info.row_count || 0} rows · ${cols.length} columns`;
     }
 
     const fillSelect = (selectEl, selectedVal, extraOptions = []) => {
@@ -1399,13 +1432,13 @@ function initDatasetUploadHandlers() {
           if (progressFill) progressFill.style.width = `${p}%`;
           if (progressPercent) progressPercent.textContent = `${p}%`;
           if (p > 50 && progressText) {
-            progressText.textContent = "Generating SentenceTransformer embeddings & building FAISS index...";
+            progressText.textContent = "Generating vector embeddings & building search index...";
           }
         }
       }, 400);
 
       const formData = new FormData();
-      formData.append("file", selectedCsvFile);
+      formData.append("file", sliceCsvFile(selectedCsvFile, MAX_UPLOAD_BYTES));
       if (mapReviewText && mapReviewText.value) formData.append("review_text_col", mapReviewText.value);
       if (mapRating && mapRating.value) formData.append("rating_col", mapRating.value);
       if (mapProductId && mapProductId.value) formData.append("product_id_col", mapProductId.value);
@@ -1419,8 +1452,8 @@ function initDatasetUploadHandlers() {
         clearInterval(pInterval);
 
         if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.detail || "Failed to process dataset.");
+          const msg = await extractErrorDetail(res, "Failed to process dataset.");
+          throw new Error(msg);
         }
 
         const data = await res.json();
